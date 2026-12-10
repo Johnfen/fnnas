@@ -11,7 +11,7 @@ inputs:
   fnnas_path:
     description: "Set fnnas arm64 file path."
     required: false
-    default: ""
+    default: "https://github.com/Johnfen/fnnas/releases/download/fnnas_base_image_n1/fnos_Mainland-PE_arm_1.2.1011_phicomm-n1_3138.img.gz"
   fnnas_board:
     description: "Select device board."
     required: false
