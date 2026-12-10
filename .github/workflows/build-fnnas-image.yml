@@ -12,7 +12,7 @@ on:
       fnnas_base_version:
         description: "Select fnnas base image version"
         required: false
-        default: "rockchip_1253"
+        default: "amlogic_1252"
         type: choice
         options:
           - amlogic_1252
@@ -24,7 +24,7 @@ on:
       fnnas_board:
         description: "Select fnnas device board"
         required: false
-        default: "rockchip50"
+        default: "s905d"
         type: choice
         options:
           - allwinner
@@ -311,7 +311,7 @@ on:
       fnnas_url:
         description: "Custom fnnas image download url"
         required: false
-        default: ""
+        default: "https://github.com/Johnfen/fnnas/releases/download/fnnas_base_image_n1/fnos_Mainland-PE_arm_1.2.1011_phicomm-n1_3138.img.gz"
       builder_name:
         description: "Set fnnas builder signature"
         required: false
@@ -490,9 +490,9 @@ jobs:
 
       - name: Package FnNAS for target boards
         if: ${{ steps.down.outputs.status == 'success' && !cancelled() }}
-        uses: ophub/fnnas@main
+        uses: ./
         with:
-          fnnas_path: fnnas/*.img.xz
+          fnnas_path: fnnas/*.img*
           fnnas_board: ${{ inputs.fnnas_board }}
           fnnas_kernel: ${{ inputs.fnnas_kernel }}
           auto_kernel: ${{ inputs.auto_kernel }}
