@@ -880,6 +880,42 @@ copy_files() {
     [[ -d "${different_bootfs}" ]] && { cp -rf "${different_bootfs}/." "${tag_bootfs}" || error_msg "Failed to copy board boot files."; }
     [[ -d "${different_rootfs}" ]] && { cp -af --no-preserve=ownership "${different_rootfs}/." "${tag_rootfs}" || error_msg "Failed to copy board rootfs files."; }
 
+    # Fix fnOS >= 1.2.0302: storage mount fails with "Unknown parameter 'trimacl'" on
+    # mainline kernels without CONFIG_FS_TRIM_ACL. Strip the option via a mount wrapper.
+    [[ "${board}" == "s905l3a-cm311" && -f "${tag_rootfs}/usr/bin/mount" && ! -f "${tag_rootfs}/usr/bin/mount.orig" ]] && {
+        mv -f "${tag_rootfs}/usr/bin/mount" "${tag_rootfs}/usr/bin/mount.orig"
+        cat > "${tag_rootfs}/usr/bin/mount" <<'MOUNT_WRAPPER'
+#!/bin/bash
+strip_trimacl() {
+    local opt="$1" out="" item
+    local IFS=,
+    for item in $opt; do
+        [[ "$item" == "trimacl" ]] && continue
+        [[ -n "$out" ]] && out="${out},${item}" || out="$item"
+    done
+    printf '%s' "$out"
+}
+ARGS=()
+while (($#)); do
+    arg="$1"
+    if [[ "$arg" == -o* ]]; then
+        opt="${arg#-o}"
+        if [[ -z "$opt" && $# -ge 2 ]]; then
+            opt="$2"
+            shift
+        fi
+        cleaned="$(strip_trimacl "$opt")"
+        [[ -n "$cleaned" ]] && ARGS+=("-o" "$cleaned")
+    else
+        ARGS+=("$arg")
+    fi
+    shift
+done
+exec /usr/bin/mount.orig "${ARGS[@]}"
+MOUNT_WRAPPER
+        chmod 755 "${tag_rootfs}/usr/bin/mount"
+    }
+
     # Copy the bootloader files
     [[ -d "${tag_rootfs}/usr/lib/u-boot" ]] || mkdir -p "${tag_rootfs}/usr/lib/u-boot"
     [[ -n "${tag_rootfs}" && -d "${tag_rootfs}/usr/lib/u-boot" ]] && rm -rf "${tag_rootfs}/usr/lib/u-boot"/*
