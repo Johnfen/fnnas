@@ -428,8 +428,7 @@ jobs:
                   # Check download result
                   if [[ -f "fnnas/${filename}" ]]; then
                       echo "Download success via gh-cli."
-                      echo "status=success" >> ${GITHUB_OUTPUT}
-                      exit 0
+                      fnnas_downloaded="yes"
                   else
                       echo "Error: gh download failed."
                       exit 1
@@ -470,20 +469,24 @@ jobs:
           # -------------------------------------------------------
           # Execute curl download (only if the above gh did not run)
           # -------------------------------------------------------
-          echo "Downloading: ${fnnas_filename}"
-          echo "Source: ${latest_url}"
+          if [[ "${fnnas_downloaded}" != "yes" ]]; then
+              echo "Downloading: ${fnnas_filename}"
+              echo "Source: ${latest_url}"
 
-          curl -fsSL \
-               -H "Authorization: Bearer ${{ secrets.GITHUB_TOKEN }}" \
-               -H "Accept: application/octet-stream" \
-               "${latest_url}" \
-               -o "fnnas/${fnnas_filename}"
+              curl -fsSL \
+                   -H "Authorization: Bearer ${{ secrets.GITHUB_TOKEN }}" \
+                   -H "Accept: application/octet-stream" \
+                   "${latest_url}" \
+                   -o "fnnas/${fnnas_filename}"
 
-          [[ "${?}" -ne "0" ]] && echo "Error: Download failed." && exit 1
+              [[ "${?}" -ne "0" ]] && echo "Error: Download failed." && exit 1
+          fi
 
           # Create directory symlinks for packaging
           ln -sf /builder/fnnas ${{ github.workspace }}/fnnas
-          ln -sf /builder/fnnas /home/runner/work/_actions/ophub/fnnas/main/fnnas
+          if [[ -d "/home/runner/work/_actions/ophub/fnnas/main" ]]; then
+              ln -sf /builder/fnnas /home/runner/work/_actions/ophub/fnnas/main/fnnas
+          fi
 
           echo "build_tag=${build_tag}" >> ${GITHUB_ENV}
           echo "status=success" >> ${GITHUB_OUTPUT}
