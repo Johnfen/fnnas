@@ -1177,6 +1177,9 @@ refactor_rootfs() {
         process_msg "Building initrd for the official kernel [ ${kernel_name} ]."
         # mkinitramfs checks /boot/config-* inside the chroot to pick the compression format
         cp -f "${tag_bootfs}/config-${kernel_name}" "boot/" || error_msg "Missing [ ${tag_bootfs}/config-${kernel_name} ]."
+        # The official rootfs has no /var/tmp (created at boot by tmpfiles); mkinitramfs needs it
+        [[ -d "var/tmp" ]] || { rm -rf "var/tmp"; mkdir -p "var/tmp"; }
+        chmod 777 "var/tmp"
         mount --bind /dev dev
         mount --bind /proc proc
         mount --bind /sys sys
