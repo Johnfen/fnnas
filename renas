@@ -692,10 +692,26 @@ extract_fnnas() {
 
     cd "${tmp_fnnas}"
 
+    # s905l3a-cm311 uses the official fnOS kernel (6.18.18.c1191-trim), which includes
+    # the trimacl patch (CONFIG_FS_TRIM_ACL) required by fnOS >= 1.2.0302 storage mounts.
+    # Stash its boot files and keep its modules before the default kernel replacement.
+    official_kernel_name="6.18.18.c1191-trim"
+    if [[ "${board}" == "s905l3a-cm311" ]]; then
+        official_src="${tmp_aml_image}/official"
+        official_boot_tmp="${tmp_aml_image}/official-boot"
+        mkdir -p "${official_src}" "${official_boot_tmp}"
+        [[ -b "${loop_old}p1" ]] && mount_try vfat "${loop_old}p1" "${official_boot_tmp}"
+        for f in "vmlinuz-${official_kernel_name}" "System.map-${official_kernel_name}" "config-${official_kernel_name}"; do
+            cp -f "${official_boot_tmp}/${f}" "${official_src}/" || error_msg "Missing official kernel file [ ${f} ] in the FnNAS base image."
+        done
+        umount -f "${official_boot_tmp}" 2>/dev/null
+        rm -rf "${official_boot_tmp}"
+    fi
+
     # Remove /boot files (will be replaced later)
     rm -rf boot/*
-    # Remove kernel modules (will be replaced later)
-    rm -rf usr/lib/modules/*
+    # Remove kernel modules (will be replaced later; kept for the official-kernel board)
+    [[ "${board}" != "s905l3a-cm311" ]] && rm -rf usr/lib/modules/*
     # Remove apt cache files
     rm -rf var/cache/apt/archives/* var/cache/man/*
     # Remove symbolic links (will be recreated later)
@@ -880,42 +896,6 @@ copy_files() {
     [[ -d "${different_bootfs}" ]] && { cp -rf "${different_bootfs}/." "${tag_bootfs}" || error_msg "Failed to copy board boot files."; }
     [[ -d "${different_rootfs}" ]] && { cp -af --no-preserve=ownership "${different_rootfs}/." "${tag_rootfs}" || error_msg "Failed to copy board rootfs files."; }
 
-    # Fix fnOS >= 1.2.0302: storage mount fails with "Unknown parameter 'trimacl'" on
-    # mainline kernels without CONFIG_FS_TRIM_ACL. Strip the option via a mount wrapper.
-    [[ "${board}" == "s905l3a-cm311" && -f "${tag_rootfs}/usr/bin/mount" && ! -f "${tag_rootfs}/usr/bin/mount.orig" ]] && {
-        mv -f "${tag_rootfs}/usr/bin/mount" "${tag_rootfs}/usr/bin/mount.orig"
-        cat > "${tag_rootfs}/usr/bin/mount" <<'MOUNT_WRAPPER'
-#!/bin/bash
-strip_trimacl() {
-    local opt="$1" out="" item
-    local IFS=,
-    for item in $opt; do
-        [[ "$item" == "trimacl" ]] && continue
-        [[ -n "$out" ]] && out="${out},${item}" || out="$item"
-    done
-    printf '%s' "$out"
-}
-ARGS=()
-while (($#)); do
-    arg="$1"
-    if [[ "$arg" == -o* ]]; then
-        opt="${arg#-o}"
-        if [[ -z "$opt" && $# -ge 2 ]]; then
-            opt="$2"
-            shift
-        fi
-        cleaned="$(strip_trimacl "$opt")"
-        [[ -n "$cleaned" ]] && ARGS+=("-o" "$cleaned")
-    else
-        ARGS+=("$arg")
-    fi
-    shift
-done
-exec /usr/bin/mount.orig "${ARGS[@]}"
-MOUNT_WRAPPER
-        chmod 755 "${tag_rootfs}/usr/bin/mount"
-    }
-
     # Copy the bootloader files
     [[ -d "${tag_rootfs}/usr/lib/u-boot" ]] || mkdir -p "${tag_rootfs}/usr/lib/u-boot"
     [[ -n "${tag_rootfs}" && -d "${tag_rootfs}/usr/lib/u-boot" ]] && rm -rf "${tag_rootfs}/usr/lib/u-boot"/*
@@ -940,25 +920,47 @@ replace_kernel() {
     process_msg "(4/7) Replacing kernel."
     cd "${current_path}"
 
-    # Determine custom kernel filename
-    kernel_boot="$(ls ${kernel_path}/${kernel}/${kernel}-${PLATFORM}/boot-${PLATFORM}-${kernel}*.tar.gz 2>/dev/null | head -n 1)"
-    [[ -n "${kernel_boot}" ]] || error_msg "Missing kernel boot file for [ ${kernel} ]"
-    kernel_name="${kernel_boot##*/}"
-    kernel_name="${kernel_name#boot-${PLATFORM}-}"
-    kernel_name="${kernel_name%.tar.gz}"
-    [[ -n "${kernel_name}" ]] || error_msg "Missing kernel files for [ ${kernel} ]"
-    kernel_dtb="${kernel_path}/${kernel}/${kernel}-${PLATFORM}/dtb-${PLATFORM}-${kernel_name}.tar.gz"
-    kernel_modules="${kernel_path}/${kernel}/${kernel}-${PLATFORM}/modules-${PLATFORM}-${kernel_name}.tar.gz"
-    kernel_header="${kernel_path}/${kernel}/${kernel}-${PLATFORM}/header-${PLATFORM}-${kernel_name}.tar.gz"
-    [[ -s "${kernel_boot}" && -s "${kernel_dtb}" && -s "${kernel_modules}" && -s "${kernel_header}" ]] || error_msg "The 4 kernel missing."
+    # Determine the ophub kernel package name (boot/dtbs/modules/headers)
+    ophub_kernel_boot="$(ls ${kernel_path}/${kernel}/${kernel}-${PLATFORM}/boot-${PLATFORM}-${kernel}*.tar.gz 2>/dev/null | head -n 1)"
+    [[ -n "${ophub_kernel_boot}" ]] || error_msg "Missing kernel boot file for [ ${kernel} ]"
+    ophub_kernel_name="${ophub_kernel_boot##*/}"
+    ophub_kernel_name="${ophub_kernel_name#boot-${PLATFORM}-}"
+    ophub_kernel_name="${ophub_kernel_name%.tar.gz}"
+    [[ -n "${ophub_kernel_name}" ]] || error_msg "Missing kernel files for [ ${kernel} ]"
+    kernel_dtb="${kernel_path}/${kernel}/${kernel}-${PLATFORM}/dtb-${PLATFORM}-${ophub_kernel_name}.tar.gz"
 
-    # 01. For /boot five files
-    tar --no-same-owner -mxzf "${kernel_boot}" -C "${tag_bootfs}" || error_msg "Failed to extract boot files."
-    [[ "${PLATFORM}" == "allwinner" ]] && { (cd "${tag_bootfs}" && cp -f "uInitrd-${kernel_name}" uInitrd && cp -f "vmlinuz-${kernel_name}" Image) || error_msg "Failed to prepare Allwinner boot files."; }
-    [[ "${PLATFORM}" == "amlogic" ]] && { (cd "${tag_bootfs}" && cp -f "uInitrd-${kernel_name}" uInitrd && cp -f "vmlinuz-${kernel_name}" zImage) || error_msg "Failed to prepare Amlogic boot files."; }
-    [[ "${PLATFORM}" == "rockchip" ]] && (cd "${tag_bootfs}" && ln -sf "uInitrd-${kernel_name}" uInitrd && ln -sf "vmlinuz-${kernel_name}" Image)
-    [[ "$(ls ${tag_bootfs}/*${kernel_name} -l 2>/dev/null | grep "^-" | wc -l)" -ge "2" ]] || error_msg "The /boot files is missing."
-    [[ "${PLATFORM}" == "amlogic" ]] && get_textoffset "${tag_bootfs}/zImage"
+    # s905l3a-cm311 uses the official fnOS kernel (6.18.18.c1191-trim), which includes
+    # the trimacl patch (CONFIG_FS_TRIM_ACL) required by fnOS >= 1.2.0302 storage mounts.
+    # Its files were stashed in extract_fnnas before the default kernel replacement.
+    if [[ "${board}" == "s905l3a-cm311" ]]; then
+        kernel_name="${official_kernel_name}"
+        official_src="${tmp_aml_image}/official"
+        [[ -s "${official_src}/vmlinuz-${kernel_name}" && -s "${official_src}/System.map-${kernel_name}" && -s "${official_src}/config-${kernel_name}" ]] || error_msg "Official kernel files are missing."
+        [[ -s "${kernel_dtb}" ]] || error_msg "Missing kernel dtb file for [ ${kernel} ]"
+
+        # 01. For /boot files: official kernel image, symbols and config
+        cp -f "${official_src}/vmlinuz-${kernel_name}" "${tag_bootfs}/" || error_msg "Failed to copy the official kernel."
+        cp -f "${official_src}/System.map-${kernel_name}" "${tag_bootfs}/"
+        cp -f "${official_src}/config-${kernel_name}" "${tag_bootfs}/"
+        (cd "${tag_bootfs}" && cp -f "vmlinuz-${kernel_name}" zImage) || error_msg "Failed to prepare Amlogic boot files."
+        [[ "$(ls ${tag_bootfs}/*${kernel_name} -l 2>/dev/null | grep "^-" | wc -l)" -ge "2" ]] || error_msg "The /boot files is missing."
+        # The official kernel boots directly without the u-boot overload (verified on device)
+        need_overload="no"
+    else
+        kernel_name="${ophub_kernel_name}"
+        kernel_boot="${ophub_kernel_boot}"
+        kernel_modules="${kernel_path}/${kernel}/${kernel}-${PLATFORM}/modules-${PLATFORM}-${kernel_name}.tar.gz"
+        kernel_header="${kernel_path}/${kernel}/${kernel}-${PLATFORM}/header-${PLATFORM}-${kernel_name}.tar.gz"
+        [[ -s "${kernel_boot}" && -s "${kernel_dtb}" && -s "${kernel_modules}" && -s "${kernel_header}" ]] || error_msg "The 4 kernel missing."
+
+        # 01. For /boot five files
+        tar --no-same-owner -mxzf "${kernel_boot}" -C "${tag_bootfs}" || error_msg "Failed to extract boot files."
+        [[ "${PLATFORM}" == "allwinner" ]] && { (cd "${tag_bootfs}" && cp -f "uInitrd-${kernel_name}" uInitrd && cp -f "vmlinuz-${kernel_name}" Image) || error_msg "Failed to prepare Allwinner boot files."; }
+        [[ "${PLATFORM}" == "amlogic" ]] && { (cd "${tag_bootfs}" && cp -f "uInitrd-${kernel_name}" uInitrd && cp -f "vmlinuz-${kernel_name}" zImage) || error_msg "Failed to prepare Amlogic boot files."; }
+        [[ "${PLATFORM}" == "rockchip" ]] && (cd "${tag_bootfs}" && ln -sf "uInitrd-${kernel_name}" uInitrd && ln -sf "vmlinuz-${kernel_name}" Image)
+        [[ "$(ls ${tag_bootfs}/*${kernel_name} -l 2>/dev/null | grep "^-" | wc -l)" -ge "2" ]] || error_msg "The /boot files is missing."
+        [[ "${PLATFORM}" == "amlogic" ]] && get_textoffset "${tag_bootfs}/zImage"
+    fi
 
     # 02. For /boot/dtb/${PLATFORM}/*
     [[ -d "${tag_bootfs}/dtb/${PLATFORM}" ]] || mkdir -p "${tag_bootfs}/dtb/${PLATFORM}"
@@ -967,16 +969,24 @@ replace_kernel() {
     [[ "$(ls ${tag_bootfs}/dtb/${PLATFORM} -l 2>/dev/null | grep "^-" | wc -l)" -ge "2" ]] || error_msg "/boot/dtb/${PLATFORM} files is missing."
 
     # 03. For /usr/src/linux-headers-${kernel_name}
-    header_path="linux-headers-${kernel_name}"
-    [[ -n "${tag_rootfs}" && -d "${tag_rootfs}/usr/src" ]] && rm -rf "${tag_rootfs}/usr/src"/linux-headers-* 2>/dev/null
-    mkdir -p "${tag_rootfs}/usr/src/${header_path}"
-    tar --no-same-owner -mxzf "${kernel_header}" -C "${tag_rootfs}/usr/src/${header_path}" || error_msg "Failed to extract kernel headers."
-    [[ -d "${tag_rootfs}/usr/src/${header_path}/include" ]] || error_msg "/usr/src/${header_path}/include folder is missing."
+    [[ "${board}" != "s905l3a-cm311" ]] && {
+        header_path="linux-headers-${kernel_name}"
+        [[ -n "${tag_rootfs}" && -d "${tag_rootfs}/usr/src" ]] && rm -rf "${tag_rootfs}/usr/src"/linux-headers-* 2>/dev/null
+        mkdir -p "${tag_rootfs}/usr/src/${header_path}"
+        tar --no-same-owner -mxzf "${kernel_header}" -C "${tag_rootfs}/usr/src/${header_path}" || error_msg "Failed to extract kernel headers."
+        [[ -d "${tag_rootfs}/usr/src/${header_path}/include" ]] || error_msg "/usr/src/${header_path}/include folder is missing."
+    }
 
     # 04. For /usr/lib/modules/${kernel_name}
-    tar --no-same-owner -mxzf "${kernel_modules}" -C "${tag_rootfs}/usr/lib/modules" || error_msg "Failed to extract kernel modules."
-    (cd "${tag_rootfs}/usr/lib/modules/${kernel_name}/" && rm -f build source 2>/dev/null && ln -sf "/usr/src/${header_path}" build)
-    [[ -d "${tag_rootfs}/usr/lib/modules/${kernel_name}" ]] || error_msg "/usr/lib/modules/${kernel_name} folder is missing."
+    if [[ "${board}" == "s905l3a-cm311" ]]; then
+        # The official modules were kept from the official rootfs in extract_fnnas
+        [[ -d "${tag_rootfs}/usr/lib/modules/${kernel_name}" ]] || error_msg "/usr/lib/modules/${kernel_name} folder is missing."
+        (cd "${tag_rootfs}/usr/lib/modules/${kernel_name}/" && rm -f build source 2>/dev/null)
+    else
+        tar --no-same-owner -mxzf "${kernel_modules}" -C "${tag_rootfs}/usr/lib/modules" || error_msg "Failed to extract kernel modules."
+        (cd "${tag_rootfs}/usr/lib/modules/${kernel_name}/" && rm -f build source 2>/dev/null && ln -sf "/usr/src/${header_path}" build)
+        [[ -d "${tag_rootfs}/usr/lib/modules/${kernel_name}" ]] || error_msg "/usr/lib/modules/${kernel_name} folder is missing."
+    fi
 
     # Board-specific kernel file adjustments
     [[ "${adjust_kernel_files}" == "yes" ]] && adjust_kernel_files_cmd
@@ -1160,6 +1170,22 @@ refactor_rootfs() {
         ln -sf brcmfmac43455-sdio.bin brcmfmac43455-sdio.easepi,a2.bin
         ln -sf brcmfmac43455-sdio.clm_blob brcmfmac43455-sdio.easepi,a2.clm_blob
     )
+
+    # For s905l3a-cm311: build the initrd for the official kernel from its modules.
+    # The build runner is native arm64, so chroot works without qemu emulation.
+    if [[ "${board}" == "s905l3a-cm311" ]]; then
+        process_msg "Building initrd for the official kernel [ ${kernel_name} ]."
+        mount --bind /dev dev
+        mount --bind /proc proc
+        mount --bind /sys sys
+        chroot . /usr/sbin/update-initramfs -c -k "${kernel_name}" || error_msg "Failed to build initrd for [ ${kernel_name} ]."
+        umount -f sys 2>/dev/null
+        umount -f proc 2>/dev/null
+        umount -f dev 2>/dev/null
+        [[ -f "boot/initrd.img-${kernel_name}" ]] || error_msg "Missing [ boot/initrd.img-${kernel_name} ]."
+        mv -f "boot/initrd.img-${kernel_name}" "${tag_bootfs}/"
+        (cd "${tag_bootfs}" && mkimage -A arm64 -O linux -T ramdisk -C none -n "uInitrd" -d "initrd.img-${kernel_name}" "uInitrd-${kernel_name}" && cp -f "uInitrd-${kernel_name}" uInitrd && rm -f "initrd.img-${kernel_name}") || error_msg "Failed to create uInitrd for [ ${kernel_name} ]."
+    fi
 
     # Add FnNAS system information
     release_lines=(
