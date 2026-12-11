@@ -1175,6 +1175,8 @@ refactor_rootfs() {
     # The build runner is native arm64, so chroot works without qemu emulation.
     if [[ "${board}" == "s905l3a-cm311" ]]; then
         process_msg "Building initrd for the official kernel [ ${kernel_name} ]."
+        # mkinitramfs checks /boot/config-* inside the chroot to pick the compression format
+        cp -f "${tag_bootfs}/config-${kernel_name}" "boot/" || error_msg "Missing [ ${tag_bootfs}/config-${kernel_name} ]."
         mount --bind /dev dev
         mount --bind /proc proc
         mount --bind /sys sys
@@ -1182,6 +1184,7 @@ refactor_rootfs() {
         umount -f sys 2>/dev/null
         umount -f proc 2>/dev/null
         umount -f dev 2>/dev/null
+        rm -f "boot/config-${kernel_name}"
         [[ -f "boot/initrd.img-${kernel_name}" ]] || error_msg "Missing [ boot/initrd.img-${kernel_name} ]."
         mv -f "boot/initrd.img-${kernel_name}" "${tag_bootfs}/"
         (cd "${tag_bootfs}" && mkimage -A arm64 -O linux -T ramdisk -C none -n "uInitrd" -d "initrd.img-${kernel_name}" "uInitrd-${kernel_name}" && cp -f "uInitrd-${kernel_name}" uInitrd && rm -f "initrd.img-${kernel_name}") || error_msg "Failed to create uInitrd for [ ${kernel_name} ]."
